@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,6 +12,10 @@ const SHA_B = 'b'.repeat(40);
 let dir: string;
 const conf = (f: string) => join(dir, 'conf', f);
 const state = (f: string) => join(dir, 'state', f);
+/** The folder of the secrets staged for the next deploy, and of those the running release uses. */
+const staged = (f: string) => conf(`sets/${readFileSync(conf('staged'), 'utf8').trim()}/${f}`);
+const inUse = (f: string) => conf(`sets/${readFileSync(state('current'), 'utf8').trim().split(' ')[1]}/${f}`);
+const release = () => readFileSync(state('current'), 'utf8').split(' ')[0];
 const calls = () => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '');
 
 function run(command: string, o: { input?: string; env?: Record<string, string> } = {}) {
@@ -30,9 +34,9 @@ beforeEach(() => {
   mkdirSync(join(dir, 'bin'));
   // Records every call with the image tag; fails `compose … up` for the tag in FAIL_TAG.
   writeFileSync(join(dir, 'bin/docker'), `#!/bin/bash
-echo "\${PREFLOP_TAG:-} $*" >> "$CALLS"
+echo "\${PREFLOP_TAG:-} \${PREFLOP_CONF:-} $*" >> "$CALLS"
 case "$*" in
-  *" up "*) [ "\${PREFLOP_TAG:-}" != "\${FAIL_TAG:-none}" ] ;;
+  *" up "*) [ "\${PREFLOP_TAG:-}" != "\${KILL_TAG:-none}" ] || kill -9 $PPID; [ "\${PREFLOP_TAG:-}" != "\${FAIL_TAG:-none}" ] ;;
   "image inspect"*) [ -z "\${NO_IMAGE:-}" ] ;;
   "image ls"*) [ -z "\${NO_LIST:-}" ] || exit 1; printf '%s\\n' "preflop-api:${SHA_A}" "preflop-api:${SHA_B}" "preflop-api:${'c'.repeat(40)}" "other:1" ;;
   load) cat > /dev/null ;;
@@ -59,17 +63,17 @@ describe('commands', () => {
 describe('secrets', () => {
   it('stages for each service only the values it needs, readable by the owner alone', () => {
     expect(run('secrets', { input: secrets({ ...REQUIRED, JEV_API_KEY: 'k'.repeat(20) }) }).code).toBe(0);
-    const api = readFileSync(conf('next/api.env'), 'utf8');
-    const sim = readFileSync(conf('next/sim.env'), 'utf8');
+    const api = readFileSync(staged('api.env'), 'utf8');
+    const sim = readFileSync(staged('sim.env'), 'utf8');
     // single quotes: Compose must not expand the $ or cut the value at the #
     expect(api).toContain(`DATABASE_URL='${REQUIRED.DATABASE_URL}'\n`);
     expect(api).toContain('JEV_API_KEY=');
     expect(api).not.toContain('ADMIN_PASSWORD');
     expect(sim).toContain('ADMIN_PASSWORD=');
     expect(sim).not.toContain('JEV_API_KEY');
-    expect(statSync(conf('next/api.env')).mode & 0o777).toBe(0o600);
-    expect(statSync(conf('next/sim.env')).mode & 0o777).toBe(0o600);
-    expect(existsSync(conf('api.env'))).toBe(false);
+    expect(statSync(staged('api.env')).mode & 0o777).toBe(0o600);
+    expect(statSync(staged('sim.env')).mode & 0o777).toBe(0o600);
+    expect(existsSync(state('current'))).toBe(false);
   });
 
   it('never prints a value', () => {
@@ -89,14 +93,14 @@ describe('secrets', () => {
     ['a repeated name', secrets(REQUIRED) + secrets({ DATABASE_URL: 'y' })],
   ])('refuses %s and keeps what was staged', (_, input) => {
     expect(run('secrets', { input: secrets(REQUIRED) }).code).toBe(0);
-    const before = readFileSync(conf('next/api.env'), 'utf8');
+    const before = readFileSync(staged('api.env'), 'utf8');
     expect(run('secrets', { input }).code).toBe(1);
-    expect(readFileSync(conf('next/api.env'), 'utf8')).toBe(before);
+    expect(readFileSync(staged('api.env'), 'utf8')).toBe(before);
   });
 
   it('needs no admin login: the database may already have its admin', () => {
     expect(run('secrets', { input: secrets({ DATABASE_URL: 'x' }) }).code).toBe(0);
-    expect(readFileSync(conf('next/sim.env'), 'utf8')).toBe("DATABASE_URL='x'\n");
+    expect(readFileSync(staged('sim.env'), 'utf8')).toBe("DATABASE_URL='x'\n");
   });
 
   it('refuses to drop or change MFA_ENCRYPTION_KEY: accounts with 2FA could no longer sign in', () => {
@@ -119,7 +123,7 @@ describe('deploy', () => {
     expect(ups).toHaveLength(2);
     expect(ups[0]).toMatch(/ api$/);
     expect(ups[1]).toMatch(/ sim$/);
-    expect(readFileSync(state('current'), 'utf8').trim()).toBe(SHA_A);
+    expect(release()).toBe(SHA_A);
   });
 
   it('goes back to the previous release when the new API does not become ready, and fails', () => {
@@ -127,26 +131,46 @@ describe('deploy', () => {
     const r = run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } });
     expect(r.code).toBe(1);
     expect(calls().trim().split('\n').at(-1)).toMatch(new RegExp(`^${SHA_A} .* up .* api sim$`));
-    expect(readFileSync(state('current'), 'utf8').trim()).toBe(SHA_A);
+    expect(release()).toBe(SHA_A);
   });
 
-  it('goes back to the previous secrets too: the new ones may be why it failed', () => {
+  it('starts the previous release with its own secrets: the new ones may be why it failed', () => {
     run(`deploy ${SHA_A}`);
-    const before = readFileSync(conf('api.env'), 'utf8');
+    const before = inUse('api.env');
     run('secrets', { input: secrets({ ...REQUIRED, DATABASE_URL: 'wrong' }) });
+    rmSync(join(dir, 'calls'));
     expect(run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } }).code).toBe(1);
-    expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
-    expect(existsSync(conf('next'))).toBe(false);
-    expect(existsSync(conf('previous'))).toBe(false);
+    const ups = calls().split('\n').filter((l) => l.includes(' up '));
+    expect(ups[0]).not.toContain(before.replace('/api.env', ' '));
+    expect(ups.at(-1)).toContain(before.replace('/api.env', ' '));
+    expect(inUse('api.env')).toBe(before);
+    // and the refused secrets are not picked up by the next deploy
+    expect(run(`deploy ${SHA_B}`).code).toBe(0);
+    expect(readFileSync(inUse('api.env'), 'utf8')).toContain(REQUIRED.DATABASE_URL);
   });
 
-  it('restores the working secrets first when an earlier deploy was cut off', () => {
+  it('keeps the running release and its secrets on record when a deploy is cut off, and can be repeated', () => {
     run(`deploy ${SHA_A}`);
-    const before = readFileSync(conf('api.env'), 'utf8');
-    mkdirSync(conf('previous'));
-    for (const f of ['api.env', 'sim.env']) { writeFileSync(conf(`previous/${f}`), before); writeFileSync(conf(f), 'cut off'); }
+    const before = inUse('api.env');
+    run('secrets', { input: secrets({ ...REQUIRED, JEV_API_KEY: 'new' }) });
+    run(`deploy ${SHA_B}`, { env: { KILL_TAG: SHA_B } });
+    expect(release()).toBe(SHA_A);
+    expect(inUse('api.env')).toBe(before);
+    expect(existsSync(before)).toBe(true);
     expect(run(`deploy ${SHA_B}`).code).toBe(0);
-    expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
+    expect(release()).toBe(SHA_B);
+    expect(readFileSync(inUse('api.env'), 'utf8')).toContain("JEV_API_KEY='new'");
+  });
+
+  it('keeps the secrets of the running release only, and uses them again when none are staged', () => {
+    run(`deploy ${SHA_A}`);
+    run('secrets', { input: secrets({ ...REQUIRED, JEV_API_KEY: 'new' }) });
+    run(`deploy ${SHA_B}`);
+    expect(readdirSync(conf('sets'))).toHaveLength(1);
+    expect(existsSync(conf('staged'))).toBe(false);
+    const before = inUse('api.env');
+    expect(run(`deploy ${SHA_A}`).code).toBe(0);
+    expect(inUse('api.env')).toBe(before);
   });
 
   it('succeeds even if the old images cannot be listed', () => {
@@ -162,7 +186,7 @@ describe('deploy', () => {
 
   it('refuses a release whose images were not loaded, or without secrets', () => {
     expect(run(`deploy ${SHA_A}`, { env: { NO_IMAGE: '1' } }).code).toBe(1);
-    rmSync(conf('next'), { recursive: true });
+    rmSync(conf('staged'));
     expect(run(`deploy ${SHA_A}`).code).toBe(1);
     expect(calls()).not.toContain(' up ');
   });

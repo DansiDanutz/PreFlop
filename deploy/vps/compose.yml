@@ -1,6 +1,6 @@
 # Staging API (+ in-process worker) and simulated tables on a server: docs/18-staging.md.
 # Installed as /opt/preflop/compose.yml and run by deploy.sh, which sets PREFLOP_TAG (the commit)
-# and PREFLOP_CONF. Secrets are in $PREFLOP_CONF/{api,sim}.env, written by the deploy, never here.
+# and PREFLOP_CONF (the release's folder of secrets, /etc/preflop/sets/…: api.env and sim.env).
 name: preflop
 
 # The server may run other services: each container is capped and keeps a bounded log.

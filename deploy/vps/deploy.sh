@@ -10,6 +10,10 @@
 #                   secrets if it does not become ready
 #   status          the running release and containers
 #
+# Each set of secrets is a folder of its own, $CONF/sets/<set>, never changed once written. $STATE/current
+# names the running commit and its set, and is replaced in one step after the release is ready. So a deploy
+# that is cut off anywhere leaves the last good release on record with its own secrets.
+#
 # Output lands in the public GitHub Actions log: never print a secret, or a container's log.
 set -euo pipefail
 umask 077
@@ -23,20 +27,26 @@ READY_TIMEOUT_S=180
 die() { echo "preflop-deploy: $1" >&2; exit "${2:-1}"; }
 refuse() { die 'refused: expected version, secrets, load, deploy <commit> or status' 2; }
 
-compose() { # tag, arguments…
-  local tag=$1; shift
-  PREFLOP_TAG=$tag PREFLOP_CONF=$CONF docker compose --project-name preflop --file "$HERE/compose.yml" "$@"
+compose() { # tag, set, arguments…
+  local tag=$1 set=$2; shift 2
+  PREFLOP_TAG=$tag PREFLOP_CONF=$CONF/sets/$set docker compose --project-name preflop --file "$HERE/compose.yml" "$@"
 }
-up() { # tag, services…
-  local tag=$1; shift
-  compose "$tag" up --detach --no-build --pull never --wait --wait-timeout "$READY_TIMEOUT_S" "$@"
+up() { # tag, set, services…
+  local tag=$1 set=$2; shift 2
+  compose "$tag" "$set" up --detach --no-build --pull never --wait --wait-timeout "$READY_TIMEOUT_S" "$@"
 }
-current() { if [ -f "$STATE/current" ]; then cat "$STATE/current"; fi; }
+read_file() { if [ -f "$1" ]; then cat "$1"; fi; }
+replace_file() { # path, content
+  printf '%s\n' "$2" > "$1.new"
+  mv -f "$1.new" "$1"
+}
+current_sha=''; current_set=''
+read -r current_sha current_set <<< "$(read_file "$STATE/current")" || true
 
 write_secrets() {
   local tmp entry name encoded value line key
-  mkdir -p "$CONF"
-  tmp=$(mktemp -d "$CONF/.new.XXXXXX")
+  mkdir -p "$CONF/sets"
+  tmp=$(mktemp -d "$CONF/sets/XXXXXX")
   # shellcheck disable=SC2064 # expand now: tmp is local
   trap "rm -rf '$tmp'" EXIT
   : > "$tmp/api.env"; : > "$tmp/sim.env"
@@ -67,27 +77,20 @@ write_secrets() {
     2) ;;
     *) die 'ADMIN_EMAIL and ADMIN_PASSWORD go together' ;;
   esac
-  if [ -f "$CONF/api.env" ] && key=$(grep '^MFA_ENCRYPTION_KEY=' "$CONF/api.env"); then
+  if [ -n "$current_set" ] && key=$(grep '^MFA_ENCRYPTION_KEY=' "$CONF/sets/$current_set/api.env"); then
     grep -qxF -- "$key" "$tmp/api.env" || die 'MFA_ENCRYPTION_KEY differs from the one in use: accounts with 2FA could not sign in'
   fi
-  rm -rf "$CONF/next"
-  mv "$tmp" "$CONF/next"
+  replace_file "$CONF/staged" "$(basename "$tmp")"
+  trap - EXIT
   echo 'secrets staged'
 }
 
-restore_secrets() { # the ones in use before this deploy, if it brought new ones
-  [ -d "$CONF/previous" ] || return 0
-  rm -f "$CONF/api.env" "$CONF/sim.env"
-  if [ -f "$CONF/previous/api.env" ]; then cp -p "$CONF/previous/api.env" "$CONF/previous/sim.env" "$CONF/"; fi
-  rm -rf "$CONF/previous"
-}
-use_staged_secrets() {
-  restore_secrets # left only by a deploy that was cut off
-  [ -d "$CONF/next" ] || return 0
-  mkdir "$CONF/previous"
-  if [ -f "$CONF/api.env" ]; then cp -p "$CONF/api.env" "$CONF/sim.env" "$CONF/previous/"; fi
-  cp -p "$CONF/next/api.env" "$CONF/next/sim.env" "$CONF/"
-  rm -rf "$CONF/next"
+remove_old_secrets() { # keep
+  local folder
+  rm -f "$CONF/staged"
+  for folder in "$CONF"/sets/*; do
+    if [ "$folder" != "$CONF/sets/$1" ]; then rm -rf "$folder"; fi
+  done
 }
 
 remove_old_images() { # keep, keep
@@ -101,25 +104,25 @@ remove_old_images() { # keep, keep
 }
 
 deploy() {
-  local sha=$1 previous
-  [ -f "$CONF/next/api.env" ] || [ -f "$CONF/api.env" ] || die 'no secrets on the server yet'
+  local sha=$1 set
+  set=$(read_file "$CONF/staged")
+  set=${set:-$current_set}
+  [ -n "$set" ] || die 'no secrets on the server yet'
   docker image inspect "preflop-api:$sha" "preflop-sim:$sha" > /dev/null 2>&1 || die "the images of $sha are not loaded"
-  use_staged_secrets
-  previous=$(current)
   # The API first: it runs the migrations.
-  if ! { up "$sha" api && up "$sha" sim; }; then
-    restore_secrets
-    [ -n "$previous" ] || die "$sha did not start, and there is no previous release"
-    echo "$sha did not start; going back to $previous" >&2
-    up "$previous" api sim || die "the previous release $previous did not start either"
-    die "$sha was not deployed; $previous is running. The reason is in the container log on the server"
+  if ! { up "$sha" "$set" api && up "$sha" "$set" sim; }; then
+    rm -f "$CONF/staged"
+    [ -n "$current_sha" ] || die "$sha did not start, and there is no previous release"
+    echo "$sha did not start; going back to $current_sha" >&2
+    up "$current_sha" "$current_set" api sim || die "the previous release $current_sha did not start either"
+    die "$sha was not deployed; $current_sha is running. The reason is in the container log on the server"
   fi
   mkdir -p "$STATE"
-  echo "$sha" > "$STATE/current"
-  rm -rf "$CONF/previous"
+  replace_file "$STATE/current" "$sha $set"
+  remove_old_secrets "$set"
   # Deploying the running release again keeps the one before it, for a rollback.
-  if [ "$previous" != "$sha" ]; then
-    remove_old_images "$sha" "${previous:-$sha}" || echo 'could not list the old images' >&2
+  if [ "$current_sha" != "$sha" ]; then
+    remove_old_images "$sha" "${current_sha:-$sha}" || echo 'could not list the old images' >&2
   fi
   echo "deployed $sha"
 }
@@ -129,7 +132,9 @@ case $1 in
   version) cat "$HERE/deploy.sh" "$HERE/compose.yml" | sha256sum | cut -d' ' -f1 ;;
   secrets) write_secrets ;;
   load) docker load ;;
-  status) release=$(current); echo "release: ${release:-none}"; compose "${release:-none}" ps ;;
+  status)
+    echo "release: ${current_sha:-none}"
+    if [ -n "$current_sha" ]; then compose "$current_sha" "$current_set" ps; fi ;;
   'deploy '*)
     sha=${1#deploy }
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || refuse
