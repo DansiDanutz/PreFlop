@@ -4,9 +4,10 @@
 # key held by GitHub gives no shell and cannot change this script, compose.yml or anything else.
 #
 #   version         checksum of the installed files, compared with the commit being deployed
-#   secrets         stdin: NAME=<base64> lines; replaces the services' environment files
+#   secrets         stdin: NAME=<base64> lines; stages the services' environment files for the next deploy
 #   load            stdin: `docker save` archive of the two images
-#   deploy <sha>    start that release; go back to the previous one if the API is not ready
+#   deploy <sha>    start that release with the staged secrets; go back to the previous release and
+#                   secrets if it does not become ready
 #   status          the running release and containers
 #
 # Output lands in the public GitHub Actions log: never print a secret, or a container's log.
@@ -43,10 +44,14 @@ write_secrets() {
   while read -r entry; do
     [ -n "$entry" ] || continue
     name=${entry%%=*} encoded=${entry#*=}
-    value=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || die "$name is not valid base64"
+    # The x keeps line breaks at the end, which $(…) would drop, for the check below to see.
+    value=$(printf '%s' "$encoded" | base64 -d 2>/dev/null && printf x) || die "$name is not valid base64"
+    value=${value%x}
     [ -n "$value" ] || die "$name is empty"
-    # Values are written in single quotes, which Compose takes literally.
-    case $value in *"'"* | *$'\n'* | *$'\r'*) die "$name has a quote or a line break" ;; esac
+    # Values are written in single quotes, which Compose takes literally, except a backslash before the last one.
+    case $value in *"'"* | *$'\n'* | *$'\r'* | *\\) die "$name has a quote, a line break or a backslash at the end" ;; esac
+    # Compose would use the last one, whatever the checks below saw.
+    if grep -q "^$name=" "$tmp/api.env" "$tmp/sim.env"; then die "$name is repeated"; fi
     line="$name='$value'"
     case $name in
       DATABASE_URL) echo "$line" >> "$tmp/api.env"; echo "$line" >> "$tmp/sim.env" ;;
@@ -65,8 +70,24 @@ write_secrets() {
   if [ -f "$CONF/api.env" ] && key=$(grep '^MFA_ENCRYPTION_KEY=' "$CONF/api.env"); then
     grep -qxF -- "$key" "$tmp/api.env" || die 'MFA_ENCRYPTION_KEY differs from the one in use: accounts with 2FA could not sign in'
   fi
-  mv "$tmp/api.env" "$CONF/api.env"; mv "$tmp/sim.env" "$CONF/sim.env"
-  echo 'secrets written'
+  rm -rf "$CONF/next"
+  mv "$tmp" "$CONF/next"
+  echo 'secrets staged'
+}
+
+restore_secrets() { # the ones in use before this deploy, if it brought new ones
+  [ -d "$CONF/previous" ] || return 0
+  rm -f "$CONF/api.env" "$CONF/sim.env"
+  if [ -f "$CONF/previous/api.env" ]; then cp -p "$CONF/previous/api.env" "$CONF/previous/sim.env" "$CONF/"; fi
+  rm -rf "$CONF/previous"
+}
+use_staged_secrets() {
+  restore_secrets # left only by a deploy that was cut off
+  [ -d "$CONF/next" ] || return 0
+  mkdir "$CONF/previous"
+  if [ -f "$CONF/api.env" ]; then cp -p "$CONF/api.env" "$CONF/sim.env" "$CONF/previous/"; fi
+  cp -p "$CONF/next/api.env" "$CONF/next/sim.env" "$CONF/"
+  rm -rf "$CONF/next"
 }
 
 remove_old_images() { # keep, keep
@@ -81,11 +102,13 @@ remove_old_images() { # keep, keep
 
 deploy() {
   local sha=$1 previous
-  [ -f "$CONF/api.env" ] && [ -f "$CONF/sim.env" ] || die 'no secrets on the server yet'
+  [ -f "$CONF/next/api.env" ] || [ -f "$CONF/api.env" ] || die 'no secrets on the server yet'
   docker image inspect "preflop-api:$sha" "preflop-sim:$sha" > /dev/null 2>&1 || die "the images of $sha are not loaded"
+  use_staged_secrets
   previous=$(current)
   # The API first: it runs the migrations.
   if ! { up "$sha" api && up "$sha" sim; }; then
+    restore_secrets
     [ -n "$previous" ] || die "$sha did not start, and there is no previous release"
     echo "$sha did not start; going back to $previous" >&2
     up "$previous" api sim || die "the previous release $previous did not start either"
@@ -93,8 +116,11 @@ deploy() {
   fi
   mkdir -p "$STATE"
   echo "$sha" > "$STATE/current"
+  rm -rf "$CONF/previous"
   # Deploying the running release again keeps the one before it, for a rollback.
-  if [ "$previous" != "$sha" ]; then remove_old_images "$sha" "${previous:-$sha}"; fi
+  if [ "$previous" != "$sha" ]; then
+    remove_old_images "$sha" "${previous:-$sha}" || echo 'could not list the old images' >&2
+  fi
   echo "deployed $sha"
 }
 

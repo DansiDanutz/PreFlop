@@ -1,6 +1,6 @@
 # 18 — Staging environment (Vercel + a server + Supabase Postgres)
 
-> **Moving off Fly.io.** The API and the simulated tables move from Fly.io to a server run with Docker Compose (`deploy/vps`). The Fly files (`deploy/fly`, `deploy/fly-recover.mjs`, the **Fly logs** and **Fly secrets** workflows) stay until the server has passed the smoke test, then go. Never run both: two simulators on one database rotate each other's table keys. Stop the Fly apps before the first deploy to the server.
+> **Moving off Fly.io.** The API and the simulated tables move from Fly.io to a server run with Docker Compose (`deploy/vps`). The Fly files (`deploy/fly`, `deploy/fly-recover.mjs`, the **Fly logs** and **Fly secrets** workflows) stay until the server has passed the smoke test, then go. Never run both: two simulators on one database rotate each other's table keys. Stop the Fly apps before the first deploy to the server. The API address is built into the mobile apps: installed builds that use the old one must be replaced with a new build (`apps/mobile/README.md`).
 
 Staging runs the real product against **simulated tables**:
 - real money stays **off** (`modes_enabled`);
@@ -60,7 +60,7 @@ Staging runs the real product against **simulated tables**:
       | `MFA_ENCRYPTION_KEY` | Recommended: encrypts authenticator secrets at rest (`openssl rand -base64 32`). **If staging already ran with a key, it must be that same key.** Keep a copy in the password manager: without it, accounts with 2FA cannot sign in until an administrator resets their second factor. The server refuses a deploy that drops or changes the key it has |
       | `JEV_API_KEY`, `SMTP_URL`, `MAIL_FROM` | Optional (docs/20; README, *Running in production*). The **Jev check** workflow tests a key without logging the answer |
 
-      Each deploy copies them to `/etc/preflop/{api,sim}.env` on the server (root only). Values may not contain a single quote or a line break. Without the two `VPS_` secrets the deploy workflow does nothing.
+      Each deploy copies them to `/etc/preflop/{api,sim}.env` on the server (root only). Values may not contain a single quote or a line break, or end in a backslash. A deploy that fails goes back to the previous secrets as well as the previous release. Without the two `VPS_` secrets the deploy workflow does nothing.
 3. **Vercel**
    1. The three projects are linked to `DansiDanutz/PreFlop` (root directories `apps/web`, `apps/console` and `apps/table`).
    2. Each needs `VITE_API_URL=https://srv2200536.hstgr.cloud`; the console also needs `VITE_WEB_URL=https://preflop-staging-web.vercel.app`.

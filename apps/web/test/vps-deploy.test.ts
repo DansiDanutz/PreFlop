@@ -34,7 +34,7 @@ echo "\${PREFLOP_TAG:-} $*" >> "$CALLS"
 case "$*" in
   *" up "*) [ "\${PREFLOP_TAG:-}" != "\${FAIL_TAG:-none}" ] ;;
   "image inspect"*) [ -z "\${NO_IMAGE:-}" ] ;;
-  "image ls"*) printf '%s\\n' "preflop-api:${SHA_A}" "preflop-api:${SHA_B}" "preflop-api:${'c'.repeat(40)}" "other:1" ;;
+  "image ls"*) [ -z "\${NO_LIST:-}" ] || exit 1; printf '%s\\n' "preflop-api:${SHA_A}" "preflop-api:${SHA_B}" "preflop-api:${'c'.repeat(40)}" "other:1" ;;
   load) cat > /dev/null ;;
 esac
 `);
@@ -57,18 +57,19 @@ describe('commands', () => {
 });
 
 describe('secrets', () => {
-  it('writes each service only the values it needs, readable by the owner alone', () => {
+  it('stages for each service only the values it needs, readable by the owner alone', () => {
     expect(run('secrets', { input: secrets({ ...REQUIRED, JEV_API_KEY: 'k'.repeat(20) }) }).code).toBe(0);
-    const api = readFileSync(conf('api.env'), 'utf8');
-    const sim = readFileSync(conf('sim.env'), 'utf8');
+    const api = readFileSync(conf('next/api.env'), 'utf8');
+    const sim = readFileSync(conf('next/sim.env'), 'utf8');
     // single quotes: Compose must not expand the $ or cut the value at the #
     expect(api).toContain(`DATABASE_URL='${REQUIRED.DATABASE_URL}'\n`);
     expect(api).toContain('JEV_API_KEY=');
     expect(api).not.toContain('ADMIN_PASSWORD');
     expect(sim).toContain('ADMIN_PASSWORD=');
     expect(sim).not.toContain('JEV_API_KEY');
-    expect(statSync(conf('api.env')).mode & 0o777).toBe(0o600);
-    expect(statSync(conf('sim.env')).mode & 0o777).toBe(0o600);
+    expect(statSync(conf('next/api.env')).mode & 0o777).toBe(0o600);
+    expect(statSync(conf('next/sim.env')).mode & 0o777).toBe(0o600);
+    expect(existsSync(conf('api.env'))).toBe(false);
   });
 
   it('never prints a value', () => {
@@ -78,25 +79,33 @@ describe('secrets', () => {
     expect(r.out).not.toContain("bad'quote");
   });
 
-  it('refuses an unknown name, a missing required one and a value with a line break, and keeps the old files', () => {
+  it.each([
+    ['an unknown name', secrets({ ...REQUIRED, NODE_OPTIONS: '--require=/x' })],
+    ['no DATABASE_URL', secrets({ ADMIN_EMAIL: 'a@example.com', ADMIN_PASSWORD: 'x' })],
+    ['half an admin login', secrets({ DATABASE_URL: 'x', ADMIN_EMAIL: 'a@example.com' })],
+    ['a line break', secrets({ ...REQUIRED, ADMIN_EMAIL: 'a\nNODE_ENV=development' })],
+    ['a line break at the end', secrets({ ...REQUIRED, ADMIN_EMAIL: 'a@example.com\n' })],
+    ['a backslash at the end, which would escape the closing quote', secrets({ ...REQUIRED, ADMIN_PASSWORD: 'x\\' })],
+    ['a repeated name', secrets(REQUIRED) + secrets({ DATABASE_URL: 'y' })],
+  ])('refuses %s and keeps what was staged', (_, input) => {
     expect(run('secrets', { input: secrets(REQUIRED) }).code).toBe(0);
-    const before = readFileSync(conf('api.env'), 'utf8');
-    for (const bad of [{ ...REQUIRED, NODE_OPTIONS: '--require=/x' }, { ADMIN_EMAIL: 'a@example.com', ADMIN_PASSWORD: 'x' }, { DATABASE_URL: 'x', ADMIN_EMAIL: 'a@example.com' }, { ...REQUIRED, ADMIN_EMAIL: 'a\nNODE_ENV=development' }]) {
-      expect(run('secrets', { input: secrets(bad) }).code).toBe(1);
-      expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
-    }
+    const before = readFileSync(conf('next/api.env'), 'utf8');
+    expect(run('secrets', { input }).code).toBe(1);
+    expect(readFileSync(conf('next/api.env'), 'utf8')).toBe(before);
   });
 
   it('needs no admin login: the database may already have its admin', () => {
     expect(run('secrets', { input: secrets({ DATABASE_URL: 'x' }) }).code).toBe(0);
-    expect(readFileSync(conf('sim.env'), 'utf8')).toBe("DATABASE_URL='x'\n");
+    expect(readFileSync(conf('next/sim.env'), 'utf8')).toBe("DATABASE_URL='x'\n");
   });
 
   it('refuses to drop or change MFA_ENCRYPTION_KEY: accounts with 2FA could no longer sign in', () => {
     const withKey = { ...REQUIRED, MFA_ENCRYPTION_KEY: 'key-one' };
-    expect(run('secrets', { input: secrets(withKey) }).code).toBe(0);
+    run('secrets', { input: secrets(withKey) });
+    expect(run(`deploy ${SHA_A}`).code).toBe(0);
     expect(run('secrets', { input: secrets(REQUIRED) }).code).toBe(1);
     expect(run('secrets', { input: secrets({ ...withKey, MFA_ENCRYPTION_KEY: 'key-two' }) }).code).toBe(1);
+    expect(run('secrets', { input: secrets(withKey) + secrets({ MFA_ENCRYPTION_KEY: 'key-two' }) }).code).toBe(1);
     expect(run('secrets', { input: secrets(withKey) }).code).toBe(0);
   });
 });
@@ -121,6 +130,31 @@ describe('deploy', () => {
     expect(readFileSync(state('current'), 'utf8').trim()).toBe(SHA_A);
   });
 
+  it('goes back to the previous secrets too: the new ones may be why it failed', () => {
+    run(`deploy ${SHA_A}`);
+    const before = readFileSync(conf('api.env'), 'utf8');
+    run('secrets', { input: secrets({ ...REQUIRED, DATABASE_URL: 'wrong' }) });
+    expect(run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } }).code).toBe(1);
+    expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
+    expect(existsSync(conf('next'))).toBe(false);
+    expect(existsSync(conf('previous'))).toBe(false);
+  });
+
+  it('restores the working secrets first when an earlier deploy was cut off', () => {
+    run(`deploy ${SHA_A}`);
+    const before = readFileSync(conf('api.env'), 'utf8');
+    mkdirSync(conf('previous'));
+    for (const f of ['api.env', 'sim.env']) { writeFileSync(conf(`previous/${f}`), before); writeFileSync(conf(f), 'cut off'); }
+    expect(run(`deploy ${SHA_B}`).code).toBe(0);
+    expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
+  });
+
+  it('succeeds even if the old images cannot be listed', () => {
+    const r = run(`deploy ${SHA_A}`, { env: { NO_LIST: '1' } });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`deployed ${SHA_A}`);
+  });
+
   it('fails without a previous release to go back to, and records nothing', () => {
     expect(run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } }).code).toBe(1);
     expect(existsSync(state('current'))).toBe(false);
@@ -128,7 +162,7 @@ describe('deploy', () => {
 
   it('refuses a release whose images were not loaded, or without secrets', () => {
     expect(run(`deploy ${SHA_A}`, { env: { NO_IMAGE: '1' } }).code).toBe(1);
-    rmSync(conf('api.env'));
+    rmSync(conf('next'), { recursive: true });
     expect(run(`deploy ${SHA_A}`).code).toBe(1);
     expect(calls()).not.toContain(' up ');
   });

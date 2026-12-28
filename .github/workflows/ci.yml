@@ -68,7 +68,7 @@ jobs:
           secret() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"; }
           { secret DATABASE_URL "postgres://postgres:$db_password@postgres:5432/postgres"; secret ADMIN_EMAIL ci@example.com; secret ADMIN_PASSWORD "Ci-$(openssl rand -hex 12)"; } | deploy/vps/deploy.sh secrets
           # Creates the services' network, for a database beside them.
-          PREFLOP_TAG=$GITHUB_SHA docker compose --project-name preflop --file deploy/vps/compose.yml create
+          PREFLOP_CONF=$PREFLOP_CONF/next PREFLOP_TAG=$GITHUB_SHA docker compose --project-name preflop --file deploy/vps/compose.yml create
           docker run --detach --name postgres --network preflop_default --network-alias postgres -e POSTGRES_PASSWORD="$db_password" postgres:16
           timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
           deploy/vps/deploy.sh "deploy $GITHUB_SHA"
