@@ -102,7 +102,7 @@ Probes: liveness `GET /v1/health`, readiness `GET /v1/health/ready` (database pl
 | [`docs/14`](docs/14-platform-api.md) | **Platform API reference** as built, and the money flows |
 | [`docs/15`](docs/15-app-design.md) | App design taken from Codex's mobile concepts |
 | [`docs/16`](docs/16-leaderboards-promotions-agents.md) · [`17`](docs/17-tournaments.md) | Leaderboards, prize pools, promotions and agents; tournaments |
-| [`docs/18`](docs/18-staging.md) | **Staging environment** (Vercel + Fly.io + Supabase Postgres): setup, deploys, operations, smoke test, uptime, backups |
+| [`docs/18`](docs/18-staging.md) | **Staging environment** (Vercel + a Docker Compose server + Supabase Postgres): setup, deploys, operations, smoke test, uptime, backups |
 | [`docs/19`](docs/19-manual-tables.md) | **Manual tables**: the PreFlop team types each flop in the console (free play only), the base for webcam card recognition |
 | [`docs/20`](docs/20-decisions.md) | **Decision hints** (TypeSafe AI Jev): alert triage, review outcome and card-reading checks as advice beside the operator's controls; off without `JEV_API_KEY` |
 | [`docs/21`](docs/21-providers.md) | **Provider adapters**: the KYC, payment and custody interfaces, the webhook route, and the contract a real provider must pass |

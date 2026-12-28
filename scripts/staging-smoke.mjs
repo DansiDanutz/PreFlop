@@ -24,7 +24,7 @@ import { vercelProjectOf, vercelSkippedEvery } from '../deploy/vercel-skips.mjs'
  * if Vercel reported it "Skipped - Not affected" on every mainline commit since that build.
  * Exit code 0 on success; 1 with a one-line reason per failed step otherwise.
  */
-const API = (process.env.API_URL ?? 'https://preflop-staging-api.fly.dev').replace(/\/$/, '');
+const API = (process.env.API_URL ?? 'https://srv2200536.hstgr.cloud').replace(/\/$/, '');
 const SITES = (process.env.SITE_URLS ?? 'https://preflop-staging-web.vercel.app,https://preflop-staging-console.vercel.app,https://preflop-staging-table.vercel.app')
   .split(',').map((s) => s.trim()).filter(Boolean);
 const WAIT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 180_000);

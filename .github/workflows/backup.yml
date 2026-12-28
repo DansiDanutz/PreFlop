@@ -7,8 +7,8 @@ name: Database backup
 # remembering to. See docs/18-staging.md §Backups and restore drill.
 #
 # Needs two repository secrets (Settings → Secrets and variables → Actions): DATABASE_URL (the same
-# value the Fly apps use; the Fly secrets workflow expects it under this name too) and
-# BACKUP_PASSPHRASE (a long random string). The artifact is the dump encrypted with that passphrase
+# value the staging services use) and BACKUP_PASSPHRASE
+# (a long random string). The artifact is the dump encrypted with that passphrase
 # (AES-256, PBKDF2): a dump holds accounts, password hashes and 2FA secrets, and anyone who can read
 # the repository can download its artifacts. docs/18 has the decrypt command.
 

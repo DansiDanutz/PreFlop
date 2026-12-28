@@ -3,7 +3,7 @@
 Run these once, after the first successful deploy (docs/18-staging.md). They use the console admin the simulator seeded from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 
 ```sh
-API=https://preflop-staging-api.fly.dev
+API=https://srv2200536.hstgr.cloud
 TOKEN=$(curl -s $API/v1/auth/login -H 'content-type: application/json' \
   -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | jq -r .token)
 

@@ -21,7 +21,7 @@ jobs:
   probe:
     runs-on: ubuntu-24.04 # SEM-161: retain the validated OS during the Ubuntu 26.04 migration.
     env:
-      API_URL: https://preflop-staging-api.fly.dev
+      API_URL: https://srv2200536.hstgr.cloud
       SITES: https://preflop-staging-web.vercel.app https://preflop-staging-console.vercel.app https://preflop-staging-table.vercel.app
     steps:
       - name: Probe
@@ -39,7 +39,7 @@ jobs:
             problems="$problems- **$1** ($2): HTTP $code"$'\n'
           }
           probe "API readiness" "$API_URL/v1/health/ready" '"ok":true'
-          # The simulator is a separate Fly app with no public service: a dead one shows only as a lobby
+          # The simulator has no public service: a dead one shows only as a lobby
           # with no ready play table holding an open round (the same check as scripts/staging-smoke.mjs step 2).
           probe_lobby() { # name url
             for i in 1 2 3; do
@@ -48,7 +48,7 @@ jobs:
               sleep 10
             done
             echo "DOWN $1 ($2): HTTP $code, no ready play table with an open round"
-            problems="$problems- **$1** ($2): HTTP $code, no ready play table with an open round (is preflop-staging-sim running?)"$'\n'
+            problems="$problems- **$1** ($2): HTTP $code, no ready play table with an open round (is the simulator running?)"$'\n'
           }
           probe_lobby "Simulated tables" "$API_URL/v1/lobby"
           for s in $SITES; do probe "Site" "$s" 'id="root"'; done
@@ -68,7 +68,7 @@ jobs:
           gh label create uptime --color B60205 --description "Staging outage detected by the Uptime workflow" --force >/dev/null 2>&1 || true
           # The workflow owns only the issue carrying its marker: other issues with the label are left alone.
           marker='<!-- preflop-uptime-incident -->'
-          body="$marker"$'\n'"Detected by the Uptime workflow at $(date -u +'%Y-%m-%d %H:%M UTC') ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})):"$'\n\n'"$PROBLEMS"$'\n'"Check \`fly status\` / \`fly logs\` (deploy/fly) and the Vercel dashboard. This issue closes itself on the next healthy probe."
+          body="$marker"$'\n'"Detected by the Uptime workflow at $(date -u +'%Y-%m-%d %H:%M UTC') ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})):"$'\n\n'"$PROBLEMS"$'\n'"See docs/18-staging.md (Operating) and the Vercel dashboard. This issue closes itself on the next healthy probe."
           existing=$(gh issue list --label uptime --state open --json number,body --jq "[.[] | select(.body | contains(\"$marker\"))][0].number")
           if [ -n "$existing" ]; then gh issue comment "$existing" --body "$body"; else gh issue create --title "Staging is down" --label uptime --body "$body"; fi
       - name: Close the incident issue

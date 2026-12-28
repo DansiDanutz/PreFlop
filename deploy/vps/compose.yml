@@ -1,0 +1,60 @@
+# Staging API (+ in-process worker) and simulated tables on a server: docs/18-staging.md.
+# Installed as /opt/preflop/compose.yml and run by deploy.sh, which sets PREFLOP_TAG (the commit)
+# and PREFLOP_CONF. Secrets are in $PREFLOP_CONF/{api,sim}.env, written by the deploy, never here.
+name: preflop
+
+# The server may run other services: each container is capped and keeps a bounded log.
+x-service: &service
+  restart: always
+  init: true
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 1
+  pids_limit: 256
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+
+services:
+  api:
+    <<: *service
+    image: preflop-api:${PREFLOP_TAG:?}
+    env_file: ["${PREFLOP_CONF:?}/api.env"]
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      # One proxy hop (Caddy): the client address is the one it appended, never one the client sent.
+      TRUST_PROXY: "1"
+      RUN_WORKER: "true"
+      # The database role allows 40 connections, shared with the simulator's 4.
+      DB_POOL_MAX: "12"
+      LOG: "1"
+      WEB_URL: https://preflop-staging-web.vercel.app
+      # The three staging sites, each Vercel preview's unique URL, and the native apps (apps/mobile).
+      CORS_ORIGINS: "capacitor://localhost,https://localhost,https://preflop-staging-web.vercel.app,https://preflop-staging-console.vercel.app,https://preflop-staging-table.vercel.app,https://preflop-staging-web-*-irises-projects-ce549f63.vercel.app,https://preflop-staging-console-*-irises-projects-ce549f63.vercel.app,https://preflop-staging-table-*-irises-projects-ce549f63.vercel.app"
+      NODE_EXTRA_CA_CERTS: /srv/supabase-ca.crt
+    # Loopback only: a published port bypasses the host firewall, so Caddy must be the one way in.
+    ports: ["127.0.0.1:4000:4000"]
+    # On SIGTERM main.ts finishes the worker tick in flight before it exits.
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/v1/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+  # On a new container it re-seeds its tables and rotates their keys (idempotent): no volume needed.
+  sim:
+    <<: *service
+    image: preflop-sim:${PREFLOP_TAG:?}
+    env_file: ["${PREFLOP_CONF:?}/sim.env"]
+    environment:
+      API_URL: http://api:4000
+      BETTING_WINDOW_MS: "20000"
+      NODE_EXTRA_CA_CERTS: /certs/supabase-ca.crt
+
+networks:
+  default:
+    # Supabase's direct database host has only an IPv6 address.
+    enable_ipv6: true
