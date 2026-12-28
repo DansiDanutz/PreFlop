@@ -12,16 +12,16 @@
     "assets": "capacitor-assets generate --ios --android --iconBackgroundColor '#0e1311' --iconBackgroundColorDark '#0e1311' --splashBackgroundColor '#0e1311' --splashBackgroundColorDark '#0e1311'"
   },
   "dependencies": {
-    "@capacitor/android": "8.5.2",
+    "@capacitor/android": "8.7.2",
     "@capacitor/app": "8.1.2",
-    "@capacitor/core": "8.5.2",
-    "@capacitor/ios": "8.5.2",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/ios": "8.7.2",
     "@capacitor/splash-screen": "8.0.2",
     "@capacitor/status-bar": "8.0.4"
   },
   "devDependencies": {
-    "@capacitor/assets": "3.0.5",
-    "@capacitor/cli": "8.5.2",
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "8.7.2",
     "typescript": "^5.7.0"
   }
 }
