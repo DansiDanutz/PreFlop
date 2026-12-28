@@ -125,7 +125,7 @@ describe('security headers', () => {
   });
 
   it('narrows connect-src to the API origin at build time', () => {
-    expect(metaCsp('web', { apiUrl: 'https://preflop-staging-api.fly.dev' })).toBe("connect-src 'self' https://preflop-staging-api.fly.dev wss://preflop-staging-api.fly.dev");
+    expect(metaCsp('web', { apiUrl: 'https://srv2200536.hstgr.cloud' })).toBe("connect-src 'self' https://srv2200536.hstgr.cloud wss://srv2200536.hstgr.cloud");
     expect(metaCsp('console', { apiUrl: 'https://api.example', webUrl: 'https://web.example/x' })).toBe("connect-src 'self' https://api.example; frame-src https://web.example");
     expect(metaCsp('table', { apiUrl: 'https://api.example' })).toBeNull();
   });
