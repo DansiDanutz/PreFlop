@@ -1,6 +1,6 @@
 # 18 — Staging environment (Vercel + a server + Supabase Postgres)
 
-> **Moving off Fly.io.** The API and the simulated tables move from Fly.io to a server run with Docker Compose (`deploy/vps`). The Fly files (`deploy/fly`, `deploy/fly-recover.mjs`, the **Fly logs** and **Fly secrets** workflows) stay until the server has passed the smoke test, then go. Never run both: two simulators on one database rotate each other's table keys. Stop the Fly apps before the first deploy to the server. The API address is built into the mobile apps: installed builds that use the old one must be replaced with a new build (`apps/mobile/README.md`).
+> Until December 2026 the API and the simulated tables ran on Fly.io. Never run a second copy of them on this database: two simulators rotate each other's table keys. The API address is built into the mobile apps, so installed builds that still use the old one must be replaced with a new build (`apps/mobile/README.md`).
 
 Staging runs the real product against **simulated tables**:
 - real money stays **off** (`modes_enabled`);

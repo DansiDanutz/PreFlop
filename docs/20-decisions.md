@@ -43,7 +43,7 @@ Console → Integrity → **Adviser** (`GET /v1/admin/decisions`) shows, per kin
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `JEV_API_KEY` | unset = off | The TypeSafe AI key. A secret, never in the repository or a chat. Staging: add it as a GitHub repository secret named `JEV_API_KEY` (Settings → Secrets and variables → Actions), then run the `Fly secrets` workflow with name `JEV_API_KEY`, the value left empty and apps `both`; the run copies the encrypted secret to Fly. At least 16 characters; production refuses demo values. |
+| `JEV_API_KEY` | unset = off | The TypeSafe AI key. A secret, never in the repository or a chat. Staging: add it as a GitHub repository secret named `JEV_API_KEY` (Settings → Secrets and variables → Actions), then run **Deploy staging**: each deploy copies it to the server. At least 16 characters; production refuses demo values. |
 | `JEV_API_URL` | `https://api.typesafe.ai/v1/systemone` | Must be https in production. |
 | `JEV_MODEL` | `jev-latest` | The model name sent with every request. |
 
