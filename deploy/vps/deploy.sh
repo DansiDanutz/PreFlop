@@ -33,14 +33,16 @@ up() { # tag, services…
 current() { if [ -f "$STATE/current" ]; then cat "$STATE/current"; fi; }
 
 write_secrets() {
-  local tmp name encoded value line key
+  local tmp entry name encoded value line key
   mkdir -p "$CONF"
   tmp=$(mktemp -d "$CONF/.new.XXXXXX")
   # shellcheck disable=SC2064 # expand now: tmp is local
   trap "rm -rf '$tmp'" EXIT
   : > "$tmp/api.env"; : > "$tmp/sim.env"
-  while IFS='=' read -r name encoded; do
-    [ -n "$name" ] || continue
+  # Split by hand: `IFS='=' read name encoded` would drop the value's base64 padding.
+  while read -r entry; do
+    [ -n "$entry" ] || continue
+    name=${entry%%=*} encoded=${entry#*=}
     value=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || die "$name is not valid base64"
     [ -n "$value" ] || die "$name is empty"
     # Values are written in single quotes, which Compose takes literally.

@@ -39,6 +39,13 @@ case "$*" in
 esac
 `);
   chmodSync(join(dir, 'bin/docker'), 0o755);
+  // As strict as the server's base64, which refuses missing padding (macOS accepts it).
+  writeFileSync(join(dir, 'bin/base64'), `#!/bin/bash
+v=$(cat)
+[ $(( \${#v} % 4 )) -eq 0 ] || exit 1
+printf '%s' "$v" | /usr/bin/base64 -d
+`);
+  chmodSync(join(dir, 'bin/base64'), 0o755);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
