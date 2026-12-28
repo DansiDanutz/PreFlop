@@ -81,10 +81,15 @@ describe('secrets', () => {
   it('refuses an unknown name, a missing required one and a value with a line break, and keeps the old files', () => {
     expect(run('secrets', { input: secrets(REQUIRED) }).code).toBe(0);
     const before = readFileSync(conf('api.env'), 'utf8');
-    for (const bad of [{ ...REQUIRED, NODE_OPTIONS: '--require=/x' }, { DATABASE_URL: 'x' }, { ...REQUIRED, ADMIN_EMAIL: 'a\nNODE_ENV=development' }]) {
+    for (const bad of [{ ...REQUIRED, NODE_OPTIONS: '--require=/x' }, { ADMIN_EMAIL: 'a@example.com', ADMIN_PASSWORD: 'x' }, { DATABASE_URL: 'x', ADMIN_EMAIL: 'a@example.com' }, { ...REQUIRED, ADMIN_EMAIL: 'a\nNODE_ENV=development' }]) {
       expect(run('secrets', { input: secrets(bad) }).code).toBe(1);
       expect(readFileSync(conf('api.env'), 'utf8')).toBe(before);
     }
+  });
+
+  it('needs no admin login: the database may already have its admin', () => {
+    expect(run('secrets', { input: secrets({ DATABASE_URL: 'x' }) }).code).toBe(0);
+    expect(readFileSync(conf('sim.env'), 'utf8')).toBe("DATABASE_URL='x'\n");
   });
 
   it('refuses to drop or change MFA_ENCRYPTION_KEY: accounts with 2FA could no longer sign in', () => {

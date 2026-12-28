@@ -56,7 +56,7 @@ Staging runs the real product against **simulated tables**:
       | `VPS_SSH_KEY` | The private key from step 3. Delete the local copy afterwards |
       | `VPS_KNOWN_HOSTS` | `srv2200536.hstgr.cloud` followed by the server's `/etc/ssh/ssh_host_ed25519_key.pub`, read on the server itself |
       | `DATABASE_URL` | The connection string of step 1 (the backup workflow uses it too) |
-      | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | The first console admin, seeded by the simulator. The password needs 12+ characters, 3 of lowercase / uppercase / digits / symbols and no common word; the simulator refuses to start on a weaker one. Re-seeding keeps the password already in the database and only follows `ADMIN_EMAIL` |
+      | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Needed only for the first console admin, which the simulator creates; without them the accounts already in the database stay. The password needs 12+ characters, 3 of lowercase / uppercase / digits / symbols and no common word; the simulator refuses to start on a weaker one. Re-seeding keeps the password already in the database and only follows `ADMIN_EMAIL` |
       | `MFA_ENCRYPTION_KEY` | Recommended: encrypts authenticator secrets at rest (`openssl rand -base64 32`). **If staging already ran with a key, it must be that same key.** Keep a copy in the password manager: without it, accounts with 2FA cannot sign in until an administrator resets their second factor. The server refuses a deploy that drops or changes the key it has |
       | `JEV_API_KEY`, `SMTP_URL`, `MAIL_FROM` | Optional (docs/20; README, *Running in production*). The **Jev check** workflow tests a key without logging the answer |
 

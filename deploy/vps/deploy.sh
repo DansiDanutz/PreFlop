@@ -55,9 +55,13 @@ write_secrets() {
       *) die "unknown secret name" ;;
     esac
   done
-  for key in DATABASE_URL ADMIN_EMAIL ADMIN_PASSWORD; do
-    grep -q "^$key=" "$tmp/sim.env" || die "$key is missing"
-  done
+  grep -q '^DATABASE_URL=' "$tmp/api.env" || die 'DATABASE_URL is missing'
+  # Only the first console admin needs them: accounts already in the database stay as they are.
+  case $(grep -c '^ADMIN_' "$tmp/sim.env" || true) in
+    0) echo 'no ADMIN_EMAIL and ADMIN_PASSWORD: the simulator creates no console admin' ;;
+    2) ;;
+    *) die 'ADMIN_EMAIL and ADMIN_PASSWORD go together' ;;
+  esac
   if [ -f "$CONF/api.env" ] && key=$(grep '^MFA_ENCRYPTION_KEY=' "$CONF/api.env"); then
     grep -qxF -- "$key" "$tmp/api.env" || die 'MFA_ENCRYPTION_KEY differs from the one in use: accounts with 2FA could not sign in'
   fi
