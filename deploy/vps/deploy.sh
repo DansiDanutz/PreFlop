@@ -23,6 +23,7 @@ CONF=${PREFLOP_CONF:-/etc/preflop}
 STATE=${PREFLOP_STATE:-/var/lib/preflop}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 READY_TIMEOUT_S=180
+LOCK_TIMEOUT_S=600
 
 die() { echo "preflop-deploy: $1" >&2; exit "${2:-1}"; }
 refuse() { die 'refused: expected version, secrets, load, deploy <commit> or status' 2; }
@@ -41,7 +42,16 @@ replace_file() { # path, content
   mv -f "$1.new" "$1"
 }
 current_sha=''; current_set=''
-read -r current_sha current_set <<< "$(read_file "$STATE/current")" || true
+read_current() { read -r current_sha current_set <<< "$(read_file "$STATE/current")" || true; }
+begin_change() { # one change at a time, from the workflow or by hand; the lock goes when the script ends
+  mkdir -p "$STATE"
+  exec 9> "$STATE/lock"
+  flock -w "$LOCK_TIMEOUT_S" 9 || die 'another deploy is running'
+  read_current
+  if [ -n "$current_sha" ] && [ ! -f "$CONF/sets/$current_set/api.env" ]; then
+    die "$STATE/current does not name the secrets of the running release"
+  fi
+}
 
 write_secrets() {
   local tmp entry name encoded value line key
@@ -117,7 +127,6 @@ deploy() {
     up "$current_sha" "$current_set" api sim || die "the previous release $current_sha did not start either"
     die "$sha was not deployed; $current_sha is running. The reason is in the container log on the server"
   fi
-  mkdir -p "$STATE"
   replace_file "$STATE/current" "$sha $set"
   remove_old_secrets "$set"
   # Deploying the running release again keeps the one before it, for a rollback.
@@ -130,14 +139,16 @@ deploy() {
 [ $# -eq 1 ] || refuse
 case $1 in
   version) cat "$HERE/deploy.sh" "$HERE/compose.yml" | sha256sum | cut -d' ' -f1 ;;
-  secrets) write_secrets ;;
+  secrets) begin_change; write_secrets ;;
   load) docker load ;;
   status)
+    read_current
     echo "release: ${current_sha:-none}"
-    if [ -n "$current_sha" ]; then compose "$current_sha" "$current_set" ps; fi ;;
+    docker ps --all --filter label=com.docker.compose.project=preflop --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' ;;
   'deploy '*)
     sha=${1#deploy }
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || refuse
+    begin_change
     deploy "$sha" ;;
   *) refuse ;;
 esac

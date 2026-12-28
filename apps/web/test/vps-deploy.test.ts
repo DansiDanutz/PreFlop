@@ -15,7 +15,7 @@ const state = (f: string) => join(dir, 'state', f);
 /** The folder of the secrets staged for the next deploy, and of those the running release uses. */
 const staged = (f: string) => conf(`sets/${readFileSync(conf('staged'), 'utf8').trim()}/${f}`);
 const inUse = (f: string) => conf(`sets/${readFileSync(state('current'), 'utf8').trim().split(' ')[1]}/${f}`);
-const release = () => readFileSync(state('current'), 'utf8').split(' ')[0];
+const release = () => readFileSync(state('current'), 'utf8').split(' ')[0] ?? '';
 const calls = () => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '');
 
 function run(command: string, o: { input?: string; env?: Record<string, string> } = {}) {
@@ -43,6 +43,9 @@ case "$*" in
 esac
 `);
   chmodSync(join(dir, 'bin/docker'), 0o755);
+  // macOS has no flock: records the request, and fails as if another deploy held the lock when LOCKED is set.
+  writeFileSync(join(dir, 'bin/flock'), '#!/bin/bash\necho "flock $*" >> "$CALLS"\n[ -z "${LOCKED:-}" ]\n');
+  chmodSync(join(dir, 'bin/flock'), 0o755);
   // As strict as the server's base64, which refuses missing padding (macOS accepts it).
   writeFileSync(join(dir, 'bin/base64'), `#!/bin/bash
 v=$(cat)
@@ -182,6 +185,31 @@ describe('deploy', () => {
   it('fails without a previous release to go back to, and records nothing', () => {
     expect(run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } }).code).toBe(1);
     expect(existsSync(state('current'))).toBe(false);
+  });
+
+  it('changes nothing while another deploy holds the lock', () => {
+    run(`deploy ${SHA_A}`);
+    rmSync(join(dir, 'calls'));
+    expect(run('secrets', { input: secrets(REQUIRED), env: { LOCKED: '1' } }).code).toBe(1);
+    expect(run(`deploy ${SHA_B}`, { env: { LOCKED: '1' } }).code).toBe(1);
+    expect(existsSync(conf('staged'))).toBe(false);
+    expect(calls()).not.toContain(' up ');
+    expect(release()).toBe(SHA_A);
+  });
+
+  it('refuses to go on from a record without its secrets: it could neither check the 2FA key nor go back', () => {
+    run(`deploy ${SHA_A}`);
+    writeFileSync(state('current'), `${SHA_A}\n`);
+    expect(run('secrets', { input: secrets(REQUIRED) }).code).toBe(1);
+    expect(run(`deploy ${SHA_B}`).code).toBe(1);
+    expect(release().trim()).toBe(SHA_A);
+  });
+
+  it('shows the containers of a first release that did not start', () => {
+    run(`deploy ${SHA_B}`, { env: { FAIL_TAG: SHA_B } });
+    rmSync(join(dir, 'calls'));
+    expect(run('status').out).toContain('release: none');
+    expect(calls()).toContain('label=com.docker.compose.project=preflop');
   });
 
   it('refuses a release whose images were not loaded, or without secrets', () => {

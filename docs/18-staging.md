@@ -80,7 +80,7 @@ Staging runs the real product against **simulated tables**:
 | Health | `curl https://srv2200536.hstgr.cloud/v1/health/ready` |
 | Release and containers | `/opt/preflop/deploy.sh status` on the server |
 | Logs | `docker logs --tail 200 preflop-api-1` · `docker logs --tail 200 preflop-sim-1`, on the server. No workflow prints them: this repository's Actions logs are public |
-| Rollback | `/opt/preflop/deploy.sh "deploy <commit>"` on the server, for the previous release (its images are kept; older ones are removed) |
+| Rollback | `/opt/preflop/deploy.sh "deploy <commit>"` on the server, for the previous release (its images are kept; older ones are removed). It runs with the secrets now on the server. If a secret changed with the release you are leaving, first set the old value again in the GitHub repository secrets and run **Deploy staging**, then roll back: the server does not keep old secrets, so keep the old value in the password manager when you change one |
 | Connections | The database role allows 40; the API uses up to `DB_POOL_MAX` (12 in `compose.yml`) and the simulator 4 |
 | Database backup and restore | Supabase's daily project backups, plus our own daily dump and restore drill; see *Backups and restore drill* below. Before a risky migration: `scripts/db-backup.sh dump "$DATABASE_URL" before.dump` |
 | Metrics | `GET /v1/admin/metrics` (admin token) |
