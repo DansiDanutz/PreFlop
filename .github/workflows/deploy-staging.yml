@@ -73,12 +73,8 @@ jobs:
             echo "::error::deploy/vps on the server is not the one of this commit; install it first (docs/18-staging.md, The server)"
             exit 1
           fi
-      - name: Send the images
-        if: steps.secrets.outputs.ok == 'true'
-        run: |
-          set -o pipefail
-          docker save "preflop-api:$RELEASE" "preflop-sim:$RELEASE" | gzip -1 | ssh "$SERVER" load
-      - name: Send the services' secrets
+      # One request, so that no other deploy can come between the secrets, the images and the start.
+      - name: Send and start the release
         if: steps.secrets.outputs.ok == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -90,14 +86,14 @@ jobs:
           MAIL_FROM: ${{ secrets.MAIL_FROM }}
         run: |
           set -o pipefail
-          for name in DATABASE_URL ADMIN_EMAIL ADMIN_PASSWORD MFA_ENCRYPTION_KEY JEV_API_KEY SMTP_URL MAIL_FROM; do
-            if [ -n "${!name}" ]; then printf '%s=%s\n' "$name" "$(printf '%s' "${!name}" | base64 -w0)"; fi
-          done | ssh "$SERVER" secrets
-      - name: Start the release
-        if: steps.secrets.outputs.ok == 'true'
-        run: |
           # shellcheck disable=SC2029 # RELEASE is meant to expand here, on the runner
-          ssh "$SERVER" "deploy $RELEASE"
+          {
+            for name in DATABASE_URL ADMIN_EMAIL ADMIN_PASSWORD MFA_ENCRYPTION_KEY JEV_API_KEY SMTP_URL MAIL_FROM; do
+              if [ -n "${!name}" ]; then printf '%s=%s\n' "$name" "$(printf '%s' "${!name}" | base64 -w0)"; fi
+            done
+            echo
+            docker save "preflop-api:$RELEASE" "preflop-sim:$RELEASE" | gzip -1
+          } | ssh "$SERVER" "release $RELEASE"
       - name: Remove the key
         if: always()
         run: rm -f ~/.ssh/staging
