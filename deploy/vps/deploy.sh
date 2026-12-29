@@ -4,8 +4,8 @@
 # key held by GitHub gives no shell and cannot change this script, compose.yml or anything else.
 #
 #   version         checksum of the installed files, compared with the commit being deployed
-#   release <sha>   stdin: NAME=<base64> lines, an empty line, then the `docker save` archive of the two
-#                   images; starts that release with those secrets
+#   release <sha>   stdin: NAME=<base64> lines, an empty line, then the gzipped `docker save` archive of the
+#                   two images; starts that release with those secrets
 #   deploy <sha>    starts a release whose images are still here with the secrets now in use
 #   rollback        starts the previous release with the secrets it ran with
 #   status          the running and previous release, and the containers
@@ -18,6 +18,9 @@
 # replaced in one step after the release is ready. So a deploy that is cut off anywhere leaves the last
 # good release on record with its own secrets.
 #
+# $CONF/mfa-key has the MFA_ENCRYPTION_KEY from the moment an API may first have used it. The API encrypts
+# authenticator secrets as soon as it has a key, so from then on every release, older ones too, gets that key.
+#
 # Output lands in the public GitHub Actions log: never print a secret, or a container's log.
 set -euo pipefail
 umask 077
@@ -29,7 +32,10 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 READY_TIMEOUT_S=180
 LOCK_TIMEOUT_S=600
 
-die() { echo "preflop-deploy: $1" >&2; exit "${2:-1}"; }
+# Through cat: after a failed write to a client that has gone, bash may put the text into its next output,
+# such as a $(…). And not being heard is no reason to stop.
+say() { printf '%s\n' "$1" | cat 2> /dev/null || true; }
+die() { say "preflop-deploy: $1" >&2; exit "${2:-1}"; }
 refuse() { die 'refused: expected version, release <commit>, deploy <commit>, rollback or status' 2; }
 
 compose() { # tag, set, arguments…
@@ -43,14 +49,16 @@ up() { # tag, set, services…
 }
 read_file() { if [ -f "$1" ]; then cat "$1"; fi; }
 replace_file() { # path, content
-  printf '%s\n' "$2" > "$1.new"
-  mv -f "$1.new" "$1"
+  # Joined by &&: a caller's || turns `set -e` off in here.
+  printf '%s\n' "$2" > "$1.new" &&
+    mv -f "$1.new" "$1"
 }
 current_sha=''; current_set=''; previous_sha=''; previous_set=''
 read_current() {
   { read -r current_sha current_set && read -r previous_sha previous_set; } <<< "$(read_file "$STATE/current")" || true
 }
 begin_change() { # one change at a time, from the workflow or by hand; the lock goes when the script ends
+  local key
   mkdir -p "$STATE"
   exec 9> "$STATE/lock"
   flock -w "$LOCK_TIMEOUT_S" 9 || die 'another deploy is running'
@@ -59,6 +67,9 @@ begin_change() { # one change at a time, from the workflow or by hand; the lock 
     die "$STATE/current does not name the secrets of the running release"
   fi
   trap remove_unused_secrets EXIT # however this run ends
+  if [ -n "$current_set" ] && [ ! -s "$CONF/mfa-key" ] && key=$(mfa_key "$current_set"); then
+    replace_file "$CONF/mfa-key" "$key"
+  fi
   trap '' HUP PIPE # a client that disconnects does not stop a change halfway
   : > "$STATE/up.log"
 }
@@ -95,22 +106,23 @@ write_secrets() { # reads stdin up to the empty line, and leaves the rest for `d
   grep -q '^DATABASE_URL=' "$tmp/api.env" || die 'DATABASE_URL is missing'
   # Only the first console admin needs them: accounts already in the database stay as they are.
   case $(grep -c '^ADMIN_' "$tmp/sim.env" || true) in
-    0) echo 'no ADMIN_EMAIL and ADMIN_PASSWORD: the simulator creates no console admin' ;;
+    0) say 'no ADMIN_EMAIL and ADMIN_PASSWORD: the simulator creates no console admin' ;;
     2) ;;
     *) die 'ADMIN_EMAIL and ADMIN_PASSWORD go together' ;;
   esac
-  if [ -n "$current_set" ] && key=$(mfa_key "$current_set"); then
+  key=$(read_file "$CONF/mfa-key")
+  if [ -n "$key" ]; then
     grep -qxF -- "$key" "$tmp/api.env" || die 'MFA_ENCRYPTION_KEY differs from the one in use: accounts with 2FA could not sign in'
   fi
   new_set=$(basename "$tmp")
 }
 
 mfa_key() { grep '^MFA_ENCRYPTION_KEY=' "$CONF/sets/$1/api.env"; } # set
-# The API encrypts authenticator secrets as soon as it has a key, so a release that ran without one needs
-# that key too from then on. Prints the set to use: the given one, or a copy of it with the key added.
-with_key_of() { # set, set with the key
+# Prints the set to use: the given one, or a copy of it with the key added if it was written before the key.
+with_key() { # set
   local key tmp
-  if mfa_key "$1" > /dev/null || ! key=$(mfa_key "$2"); then echo "$1"; return; fi
+  key=$(read_file "$CONF/mfa-key")
+  if [ -z "$key" ] || mfa_key "$1" > /dev/null; then echo "$1"; return; fi
   # Joined by &&: `set -e` does not reach into $(…).
   tmp=$(mktemp -d "$CONF/sets/XXXXXX") &&
     cp "$CONF/sets/$1/api.env" "$CONF/sets/$1/sim.env" "$tmp/" &&
@@ -136,7 +148,7 @@ remove_old_images() { # keep, keep
   docker image ls --format '{{.Repository}}:{{.Tag}}' | while read -r image; do
     case $image in
       "preflop-api:$1" | "preflop-sim:$1" | "preflop-api:$2" | "preflop-sim:$2") ;;
-      preflop-api:* | preflop-sim:*) docker image rm "$image" > /dev/null || echo "could not remove $image" >&2 ;;
+      preflop-api:* | preflop-sim:*) docker image rm "$image" > /dev/null || say "could not remove $image" >&2 ;;
     esac
   done
 }
@@ -145,37 +157,36 @@ has_images() { docker image inspect "preflop-api:$1" "preflop-sim:$1" > /dev/nul
 load_images() { # tag
   # A new build of a release kept for going back must not take the place of the one known to start.
   if { [ "$1" = "$current_sha" ] || [ "$1" = "$previous_sha" ]; } && has_images "$1"; then
-    echo "keeping the images of $1 already on the server"
-    cat > /dev/null
+    say "keeping the images of $1 already on the server"
+    gzip -t || die 'the images did not arrive whole'
   else
     docker load
   fi
 }
 
 start() { # tag, set
-  local sha=$1 set=$2 keyed
+  local sha=$1 set key fallback=''
   has_images "$sha" || die "the images of $sha are not on the server"
-  if [ -n "$current_sha" ]; then
-    # On record before the new API can encrypt anything, for going back to the running release.
-    keyed=$(with_key_of "$current_set" "$set")
-    if [ "$keyed" != "$current_set" ]; then
-      record "$current_sha" "$keyed" "$previous_sha" "$previous_set"
-      current_set=$keyed
-    fi
-  fi
+  if [ ! -s "$CONF/mfa-key" ] && key=$(mfa_key "$2"); then replace_file "$CONF/mfa-key" "$key"; fi
+  set=$(with_key "$2")
+  # Before anything is started: once it is, nothing but the containers may stand in the way back.
+  if [ -n "$current_set" ]; then fallback=$(with_key "$current_set"); fi
   # The API first: it runs the migrations.
   if ! { up "$sha" "$set" api && up "$sha" "$set" sim; }; then
     [ -n "$current_sha" ] || die "$sha did not start, and there is no previous release"
-    echo "$sha did not start; going back to $current_sha" >&2 || true
-    up "$current_sha" "$current_set" api sim || die "the previous release $current_sha did not start either"
+    say "$sha did not start; going back to $current_sha" >&2
+    if [ "$fallback" != "$current_set" ]; then
+      record "$current_sha" "$fallback" "$previous_sha" "$previous_set" || say 'could not update the record' >&2
+    fi
+    up "$current_sha" "$fallback" api sim || die "the previous release $current_sha did not start either"
     die "$sha was not deployed; $current_sha is running. The reason is in $STATE/up.log or the container log on the server"
   fi
   # Starting the running release again keeps the one before it, for a rollback.
   if [ "$current_sha" != "$sha" ]; then previous_sha=$current_sha previous_set=$current_set; fi
   record "$sha" "$set" "$previous_sha" "$previous_set"
   current_sha=$sha current_set=$set
-  remove_old_images "$sha" "$previous_sha" || echo 'could not list the old images' >&2
-  echo "deployed $sha"
+  remove_old_images "$sha" "$previous_sha" || say 'could not list the old images' >&2
+  say "deployed $sha"
 }
 
 commit_of() { # request; prints the commit it names
@@ -191,6 +202,9 @@ case $1 in
     read_current
     echo "release: ${current_sha:-none}"
     echo "previous: ${previous_sha:-none}"
+    if docker ps --all --filter label=com.docker.compose.project=preflop --format '{{.Image}}' | grep -qv ":${current_sha:-none}$"; then
+      echo 'the containers below are not all of that release: a deploy is running, or was cut off and must be repeated'
+    fi
     docker ps --all --filter label=com.docker.compose.project=preflop --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' ;;
   'release '*)
     sha=$(commit_of "$1")
@@ -207,7 +221,6 @@ case $1 in
     begin_change
     [ -n "$previous_sha" ] || die 'there is no previous release'
     [ -f "$CONF/sets/$previous_set/api.env" ] || die 'the secrets of the previous release are missing'
-    set=$(with_key_of "$previous_set" "$current_set")
-    start "$previous_sha" "$set" ;;
+    start "$previous_sha" "$previous_set" ;;
   *) refuse ;;
 esac
