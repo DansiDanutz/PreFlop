@@ -18,9 +18,9 @@ Every push to `main`, and every pull request that touches the apps, runs **Mobil
 3. Open it and allow "install from this source" when Android asks. This is a test build signed with a debug key; the Play Store needs a release build (below).
 
 ## Which API the app uses
-The API address is built into the app. CI uses the repository variable `MOBILE_API_URL` (Settings → Secrets and variables → Actions → Variables); without it, CI uses staging, `https://preflop-staging-api.fly.dev`.
+The API address is built into the app. CI uses the repository variable `MOBILE_API_URL` (Settings → Secrets and variables → Actions → Variables); without it, CI uses staging, `https://srv2200536.hstgr.cloud`.
 
-The API must allow the app's origins in `CORS_ORIGINS`: `capacitor://localhost` (iOS) and `https://localhost` (Android). Staging already does (`deploy/fly/api.toml`). Add both to production when it exists.
+The API must allow the app's origins in `CORS_ORIGINS`: `capacitor://localhost` (iOS) and `https://localhost` (Android). Staging already does (`deploy/vps/compose.yml`). Add both to production when it exists.
 
 ## Build locally
 Requirements:
@@ -31,7 +31,7 @@ Requirements:
 ```sh
 pnpm install
 cd apps/mobile
-VITE_API_URL=https://preflop-staging-api.fly.dev VITE_WEB_URL=https://preflop-staging-web.vercel.app pnpm sync   # build the web app, copy it into both projects
+VITE_API_URL=https://srv2200536.hstgr.cloud VITE_WEB_URL=https://preflop-staging-web.vercel.app pnpm sync   # build the web app, copy it into both projects
 pnpm android   # opens Android Studio → Run on a device or emulator
 pnpm ios       # opens Xcode → pick your team under Signing & Capabilities → Run
 ```

@@ -1,8 +1,11 @@
 name: Deploy staging
 
-# Deploys the API (+ worker) and the simulated tables to Fly.io after CI passes on main.
-# The website, console and club tablet deploy themselves through Vercel's Git integration.
-# See docs/18-staging.md. Needs the repository secret FLY_API_TOKEN; without it the job is skipped.
+# Builds the API (+ worker) and simulated-tables images after CI passes on main and starts them on the
+# staging server over SSH. The website, console and club tablet deploy themselves through Vercel's Git
+# integration. See docs/18-staging.md. Without the repository secrets VPS_SSH_KEY and VPS_KNOWN_HOSTS
+# the job does nothing.
+#
+# This repository is public, and so are these logs: no step prints a container's log or a secret.
 
 on:
   workflow_run:
@@ -15,64 +18,90 @@ concurrency:
   group: deploy-staging
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  statuses: read # the smoke test reads Vercel's commit statuses
+
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Only a push to this repository's main. `branches` above matches the branch's name alone, so CI of
+    # a pull request from a fork's own "main" also triggers this workflow, with the secrets in reach.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04 # SEM-161: retain the validated OS during the Ubuntu 26.04 migration.
     timeout-minutes: 45
     env:
-      # Pinned flyctl release, verified against its published checksum before it runs.
-      FLYCTL_VERSION: 0.4.111
-      FLYCTL_SHA256: 1878d7fb1f8a418039042cf0749e4b7216c6c7018b66ae10611a64c2b6d9aa9e
+      API_URL: https://srv2200536.hstgr.cloud
+      SERVER: preflop-deploy@srv2200536.hstgr.cloud
+      # The commit CI tested.
+      RELEASE: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
-      # The Fly token is given only to the steps that need it, never to the installer.
-      - name: Check for the Fly token
-        id: token
+      - name: Check for the server's secrets
+        id: secrets
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          READY: ${{ secrets.VPS_SSH_KEY != '' && secrets.VPS_KNOWN_HOSTS != '' }}
         run: |
-          if [ -z "$FLY_API_TOKEN" ]; then
-            echo "FLY_API_TOKEN is not set; skipping the staging deploy (docs/18-staging.md)."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          fi
+          echo "ok=$READY" >> "$GITHUB_OUTPUT"
+          if [ "$READY" != "true" ]; then echo "::notice::VPS_SSH_KEY or VPS_KNOWN_HOSTS is not set; skipping the staging deploy (docs/18-staging.md)."; fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        if: steps.token.outputs.ok == 'true'
+        if: steps.secrets.outputs.ok == 'true'
         with:
-          # Deploy exactly the commit CI tested.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - name: Install flyctl
-        if: steps.token.outputs.ok == 'true'
+          ref: ${{ env.RELEASE }}
+          persist-credentials: false
+      - name: Build the images
+        if: steps.secrets.outputs.ok == 'true'
         run: |
-          curl -fsSL -o /tmp/flyctl.tgz "https://github.com/superfly/flyctl/releases/download/v${FLYCTL_VERSION}/flyctl_${FLYCTL_VERSION}_Linux_x86_64.tar.gz"
-          echo "${FLYCTL_SHA256}  /tmp/flyctl.tgz" | sha256sum -c -
-          mkdir -p "$HOME/.fly/bin" && tar -xzf /tmp/flyctl.tgz -C "$HOME/.fly/bin" flyctl
-          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
-          "$HOME/.fly/bin/flyctl" version
-      # A blue-green deploy that Fly's API interrupted leaves machines of two images, and every later
-      # deploy is then refused ("found multiple image versions"). This removes the stale side when it
-      # is clear which one serves, and fails without touching anything when it is not.
-      - name: Clear leftovers of an interrupted deploy
-        if: steps.token.outputs.ok == 'true'
+          docker build --target api -t "preflop-api:$RELEASE" .
+          docker build --target sim -t "preflop-sim:$RELEASE" .
+      # The key reaches the runner only after the build, which runs the dependencies' install scripts.
+      - name: Connect to the server
+        if: steps.secrets.outputs.ok == 'true'
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: node deploy/fly-recover.mjs preflop-staging-api
-      - name: Deploy the API
-        if: steps.token.outputs.ok == 'true'
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/staging; printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/staging_known_hosts)
+          printf 'Host srv2200536.hstgr.cloud\n  IdentityFile ~/.ssh/staging\n  IdentitiesOnly yes\n  BatchMode yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile ~/.ssh/staging_known_hosts\n  ConnectTimeout 20\n  ServerAliveInterval 15\n' > ~/.ssh/config
+          # The deploy key cannot replace the installed script and compose file: a person does.
+          expected=$(cat deploy/vps/deploy.sh deploy/vps/compose.yml | sha256sum | cut -d' ' -f1)
+          installed=$(ssh "$SERVER" version)
+          if [ "$installed" != "$expected" ]; then
+            echo "::error::deploy/vps on the server is not the one of this commit; install it first (docs/18-staging.md, The server)"
+            exit 1
+          fi
+      # One request, so that no other deploy can come between the secrets, the images and the start.
+      - name: Send and start the release
+        if: steps.secrets.outputs.ok == 'true'
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --config deploy/fly/api.toml --dockerfile Dockerfile --remote-only --wait-timeout 600
-      - name: Deploy the simulated tables
-        if: steps.token.outputs.ok == 'true'
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --config deploy/fly/sim.toml --dockerfile Dockerfile --remote-only --wait-timeout 600
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          MFA_ENCRYPTION_KEY: ${{ secrets.MFA_ENCRYPTION_KEY }}
+          JEV_API_KEY: ${{ secrets.JEV_API_KEY }}
+          SMTP_URL: ${{ secrets.SMTP_URL }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2029 # RELEASE is meant to expand here, on the runner
+          {
+            for name in DATABASE_URL ADMIN_EMAIL ADMIN_PASSWORD MFA_ENCRYPTION_KEY JEV_API_KEY SMTP_URL MAIL_FROM; do
+              if [ -n "${!name}" ]; then printf '%s=%s\n' "$name" "$(printf '%s' "${!name}" | base64 -w0)"; fi
+            done
+            echo
+            docker save "preflop-api:$RELEASE" "preflop-sim:$RELEASE" | gzip -1
+          } | ssh "$SERVER" "release $RELEASE"
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/staging
       - name: Smoke check
-        if: steps.token.outputs.ok == 'true'
+        if: steps.secrets.outputs.ok == 'true'
         run: |
-          for i in $(seq 1 20); do
-            if curl -fsS https://preflop-staging-api.fly.dev/v1/health/ready; then exit 0; fi
+          for _ in $(seq 1 20); do
+            if curl -fsS -m 10 "$API_URL/v1/health/ready"; then exit 0; fi
             sleep 6
           done
           echo "API not ready after deploy" >&2
@@ -81,7 +110,7 @@ jobs:
       # events → a play bet settles and the wallet moves → the three sites serve the app. Node only,
       # no dependencies (scripts/staging-smoke.mjs).
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        if: steps.token.outputs.ok == 'true'
+        if: steps.secrets.outputs.ok == 'true'
         with:
           node-version: 22
           # The smoke test has no dependencies and this job never installs pnpm: without this,
@@ -92,9 +121,9 @@ jobs:
       # newer push may already be live while this run finishes, and that push's own run checks it.
       # The smoke test asks git on every poll (a push landing mid-check is accepted too), and
       # anything git cannot answer keeps it waiting until it fails: never a skipped check. A manual
-      # run of another ref deploys only the Fly services; its sites are checked for being up only.
+      # run of another ref deploys only the API and the simulator; its sites are checked for being up only.
       - name: Which commit the sites must serve
-        if: steps.token.outputs.ok == 'true'
+        if: steps.secrets.outputs.ok == 'true'
         id: expected
         env:
           DEPLOYED: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha) || (github.ref == 'refs/heads/main' && github.sha) || '' }}
@@ -113,7 +142,7 @@ jobs:
           fi
           echo "commit=$DEPLOYED" >> "$GITHUB_OUTPUT"
       - name: End-to-end smoke test
-        if: steps.token.outputs.ok == 'true'
+        if: steps.secrets.outputs.ok == 'true'
         env:
           EXPECTED_COMMIT: ${{ steps.expected.outputs.commit }}
           ACCEPT_NEWER_ON: ${{ steps.expected.outputs.commit && 'origin/main' || '' }}

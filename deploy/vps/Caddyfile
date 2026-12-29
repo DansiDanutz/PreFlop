@@ -1,0 +1,5 @@
+# The staging API's site, added to the server's Caddy configuration (docs/18-staging.md).
+# Caddy gets the certificate itself and passes WebSockets through.
+srv2200536.hstgr.cloud {
+	reverse_proxy 127.0.0.1:4000
+}

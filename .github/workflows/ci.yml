@@ -47,12 +47,39 @@ jobs:
           VITE_API_URL: http://localhost:4000
       - run: pnpm --filter @preflop/odds-engine smoke
 
-  # The images Fly builds on deploy (deploy/fly/*.toml): a broken Dockerfile fails the pull request,
-  # not the staging deploy. The sim target extends the shared build stage, so the second build reuses it.
+  # The images the staging deploy builds, installed the way the deploy installs them (deploy/vps): a broken
+  # Dockerfile, compose file or deploy script fails the pull request, not staging. The sim target extends
+  # the shared build stage, so the second build reuses it.
   docker:
     runs-on: ubuntu-24.04 # SEM-161: retain the validated OS during the Ubuntu 26.04 migration.
     timeout-minutes: 30
+    env:
+      # Written by the rehearsal below; deploy.sh reads these only in tests.
+      PREFLOP_CONF: /tmp/preflop/conf
+      PREFLOP_STATE: /tmp/preflop/state
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - run: docker build --target api -t preflop-api:ci .
-      - run: docker build --target sim -t preflop-sim:ci .
+      - run: docker build --target api -t "preflop-api:$GITHUB_SHA" .
+      - run: docker build --target sim -t "preflop-sim:$GITHUB_SHA" .
+      - name: Rehearse a staging deploy
+        run: |
+          set -euo pipefail
+          db_password=$(openssl rand -hex 24)
+          secret() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"; }
+          # Creates the services' network, for a database beside them.
+          mkdir /tmp/no-secrets; touch /tmp/no-secrets/api.env /tmp/no-secrets/sim.env
+          PREFLOP_CONF=/tmp/no-secrets PREFLOP_TAG=$GITHUB_SHA docker compose --project-name preflop --file deploy/vps/compose.yml create
+          docker run --detach --name postgres --network preflop_default --network-alias postgres -e POSTGRES_PASSWORD="$db_password" postgres:16
+          timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+          {
+            secret DATABASE_URL "postgres://postgres:$db_password@postgres:5432/postgres"
+            secret ADMIN_EMAIL ci@example.com
+            secret ADMIN_PASSWORD "Ci-$(openssl rand -hex 12)"
+            echo
+            docker save "preflop-api:$GITHUB_SHA" "preflop-sim:$GITHUB_SHA" | gzip -1
+          } | deploy/vps/deploy.sh "release $GITHUB_SHA"
+          deploy/vps/deploy.sh status
+          API_URL=http://127.0.0.1:4000 SITE_URLS='' node scripts/staging-smoke.mjs
+      - name: Container logs
+        if: failure()
+        run: cat "$PREFLOP_STATE/up.log"; docker logs preflop-api-1 2>&1 | tail -60; docker logs preflop-sim-1 2>&1 | tail -30
